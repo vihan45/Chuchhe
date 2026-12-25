@@ -1,0 +1,172 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create app files
+        run: |
+          mkdir -p app/src/main/java/com/apna/agent
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.apna.agent'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.apna.agent'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="चुच्छे"
+                  android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/apna/agent/MainActivity.kt <<'EOF'
+          package com.apna.agent
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.speech.RecognizerIntent
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              private lateinit var input: EditText
+              private lateinit var status: TextView
+
+              private val alias = mapOf(
+                  "यूट्यूब" to "youtube", "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp",
+                  "क्रोम" to "chrome", "कैमरा" to "camera", "सेटिंग" to "settings",
+                  "सेटिंग्स" to "settings", "फोटो" to "photos", "मैप" to "maps"
+              )
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  input = EditText(this).apply { hint = "जैसे: YouTube खोलो" }
+                  status = TextView(this).apply { textSize = 18f }
+                  val run = Button(this).apply {
+                      text = "चलाओ"
+                      setOnClickListener { handle(input.text.toString()) }
+                  }
+                  val mic = Button(this).apply {
+                      text = "🎤 बोलो"
+                      setOnClickListener { listen() }
+                  }
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 48, 48, 48)
+                  }
+                  listOf(input, run, mic, status).forEach { box.addView(it) }
+                  setContentView(box)
+                  if (savedInstanceState == null) listen()
+              }
+
+              private fun listen() {
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                  try { startActivityForResult(i, 1) }
+                  catch (e: Exception) { status.text = "Voice उपलब्ध नहीं है" }
+              }
+
+              override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+                  super.onActivityResult(req, res, data)
+                  val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                      ?.firstOrNull() ?: return
+                  input.setText(said)
+                  handle(said)
+              }
+
+              private fun clean(s: String) = s.lowercase().replace(" ", "")
+
+              private fun handle(command: String) {
+                  var q = command.lowercase()
+                  listOf("हे ", "hey ", "चुच्छे", "चुच्चे", "chuchhe", "चालू करो", "खोलो", "खोल दो", "खोल", "kholo", "open")
+                      .forEach { q = q.replace(it, "") }
+                  q = q.trim()
+                  q = clean(alias[q] ?: q)
+                  if (q.isEmpty()) { status.text = "ऐप का नाम बताइए"; return }
+                  if (q == "settings") {
+                      startActivity(Intent(Settings.ACTION_SETTINGS)); return
+                  }
+                  val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val apps = packageManager.queryIntentActivities(main, 0)
+                  fun name(i: Int) = clean(apps[i].loadLabel(packageManager).toString())
+                  val index = apps.indices.firstOrNull { name(it) == q }
+                      ?: apps.indices.firstOrNull { name(it).contains(q) }
+                  if (index == null) { status.text = "नहीं मिला: $command"; return }
+                  val pkg = apps[index].activityInfo.packageName
+                  packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+                  status.text = "खोल दिया"
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chuchhe-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk chuchhe.apk
+          gh release create "v${{ github.run_number }}" chuchhe.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Chuchhe v${{ github.run_number }}" --notes "Android APK"
